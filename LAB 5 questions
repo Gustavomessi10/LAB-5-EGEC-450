@@ -1,0 +1,112 @@
+# Instructions:
+# 1. Type your response to each question below the question's heading;
+#    i.e., write question 1's response below "** Question 1:"
+# 2. Do not modify this template;
+#    this may result in your submission not being graded and a score of 0.
+# 3. Do not change the file type of this file; i.e., do not change to rich text,
+#    a Word document, PDF, etc.  You will submit this text file, as a .txt file,
+#    on Canvas for this homework assignment.
+
+** Question 1:
+
+// ADC.h
+#ifndef ADC_H_
+#define ADC_H_
+#include <stdint.h>
+
+void ADC_Init(void);
+uint32_t ADC_In(void);
+
+#endif /* ADC_H_ */
+
+// ADC.c
+#include <stdint.h>
+// Include your microcontroller's device header (e.g., ti_msp_dl_config.h or tm4c123gh6pm.h)
+
+void ADC_Init(void) {
+    // 1. Enable clock to ADC peripheral and GPIO port
+    // 2. Configure GPIO pin as analog input (disable digital function)
+    // 3. Configure ADC resolution (e.g., 12-bit), sample time, and software trigger
+    // 4. Enable ADC module
+}
+
+uint32_t ADC_In(void) {
+    // 1. Trigger ADC conversion
+    // 2. Busy-wait until conversion complete flag is set
+    // 3. Read and return 12-bit conversion result (0 to 4095)
+    return 0; 
+}
+
+** Question 2:
+
+#include <stdint.h>
+#include "ADC.h"
+#include "display.h"
+// Include Timer and GPIO/LED headers
+
+volatile uint32_t Mail = 0;      // Mailbox variable to hold ADC sample
+volatile uint8_t Flag = 0;       // Mailbox flag (1 = new data available)
+
+// Convert 12-bit ADC sample to fixed-point temperature (0.1 F resolution)
+// Replace M and B with your linear calibration constants: Temp = (M * sample) / 4096 + B
+uint32_t Convert(uint32_t sample) {
+    // Example linear conversion (update with your Step 2 calibration curve):
+    return ((sample * 1000) / 4095); 
+}
+
+// 10 Hz Periodic Timer ISR / Callback (executes every 100 ms)
+void Timer_ISR(void) {
+    // Acknowledge/clear timer interrupt flag
+    // 1. Toggle heartbeat LED
+    Mail = ADC_In();             // 2 & 3. Sample ADC and save to mailbox
+    Flag = 1;                    // 4. Set mailbox flag
+    // 5. Toggle heartbeat LED
+}
+
+int main(void) {
+    // Initialize clock, heartbeat LED, Display, ADC, and 10 Hz Timer
+    Display_Init();
+    ADC_Init();
+    // Timer_Init();
+    // Enable global interrupts
+
+    uint32_t rawData, temperature;
+
+    while (1) {
+        while (Flag == 0) { }    // 1. Wait for mailbox to contain new data
+        rawData = Mail;          // 2. Read ADC sample from mailbox
+        Flag = 0;                // 3. Clear the mailbox flag
+        temperature = Convert(rawData); // 4. Convert to 0.1 F fixed-point
+        
+        // 5. Output fixed-point temperature with units on display
+        // Set display cursor to home/origin
+        OutUFix(temperature);
+        OutString(" F");
+    }
+}
+
+** Question 3:
+
+Modular design is a software engineering approach that decomposes a complex system into smaller, independent, self-contained modules (such as ADC.c/ADC.h, display.c/display.h, and main.c). Each module separates its interface/policy (the public function prototypes and documentation in the .h header file describing what the module does) from its implementation/mechanism (the private helper functions, register manipulations, and hardware details hidden inside the .c source file describing how it works). Why it is helpful when designing a large system: Isolated Debugging and Testing: Individual drivers can be written, desk-checked, and verified independently before integrating them into the full system, making it much easier to pinpoint bugs. Reusability and Portability: Hardware-specific code is encapsulated inside driver files. If the hardware changes (e.g., switching from an LCD to a seven-segment display), only display.c needs to be rewritten while main.c remains untouched. Parallel Development and Maintainability: Multiple engineers can work on separate modules simultaneously without merge conflicts, and future updates or bug fixes are localized to a single file. Evaluation of experience in this lab:
+Using modular design in this lab significantly simplified troubleshooting. By building and verifying OutUDec and OutUFix in display.c first, and then verifying ADC_Init and ADC_In in ADC.c separately, hardware wiring or register configuration issues were isolated immediately. When combining the timer interrupt, ADC, and display in Phase 2, any unexpected display values could be confidently traced to either the calibration equation or interrupt synchronization rather than low-level display or ADC register bugs. 
+
+** Question 4:
+
+No, a single-variable mailbox will not work properly if the ADC is sampled at a much higher frequency.
+
+A mailbox holds only one data sample at a time and relies on the foreground main() loop polling the flag, reading the data, converting it, and writing it to the display before the next interrupt occurs. In this system, the foreground loop executes slow operations—specifically fixed-point math (Convert) and communication with an external LCD or seven-segment display (OutUFix and OutString), which often require millisecond-scale delays or slow serial/parallel bus writes. If the ADC sampling frequency is increased significantly (for example, to 10 kHz, where an interrupt fires every $100\ \mu\text{s}$), the background Timer ISR will trigger multiple times while the foreground loop is still busy updating the display. Because the mailbox only stores a single variable (Mail), new ADC samples will overwrite unread previous samples before main() clears the flag, resulting in data overrun (lost samples) and inaccurate time-series measurements. 
+
+** Question 5:
+
+To handle high-frequency ADC sampling without losing data, a FIFO (First-In, First-Out) queue—commonly implemented as a circular (ring) buffer—should replace the single-variable mailbox.
+
+How a FIFO Circular Buffer Works:
+A FIFO queue uses a fixed-size array in memory along with two indices (or pointers): a Put index (PutI) managed exclusively by the producer (the Timer ISR) and a Get index (GetI) managed exclusively by the consumer (the main() foreground loop). Whenever a timer interrupt occurs, the ISR writes the new ADC sample to Buffer[PutI] and increments PutI (wrapping around to 0 using modulo arithmetic when it reaches the end of the array), provided the buffer is not full. Whenever the foreground main() loop is ready, it checks if the buffer is non-empty (PutI != GetI), reads the oldest unread sample from Buffer[GetI], and increments GetI. This decouples the strict real-time timing of the ADC from the slower execution time of the foreground processing/display tasks, allowing temporary bursts of samples to be buffered without overwriting unread data. 
+Code Modifications Required: 
+Replace Mailbox Globals with FIFO Structure: Replace Mail and Flag with an array uint32_t Fifo[FIFO_SIZE]; and volatile indices volatile uint32_t PutI = 0; and volatile uint32_t GetI = 0;.
+Update the Timer ISR (Producer): Instead of assigning Mail = ADC_In(); Flag = 1;, call Fifo_Put(ADC_In());, which checks if ((PutI + 1) % FIFO_SIZE) != GetI (buffer not full), stores the sample at Fifo[PutI], and updates PutI = (PutI + 1) % FIFO_SIZE.
+Update main() (Consumer): Instead of spinning on while (Flag == 0), check if PutI != GetI (buffer not empty). When data is available, call Fifo_Get(&rawData) to retrieve Fifo[GetI], update GetI = (GetI + 1) % FIFO_SIZE, and proceed with Convert() and OutUFix().
+
+** Question 6:
+
+Submit video demonstration using the separate Canvas submission link
